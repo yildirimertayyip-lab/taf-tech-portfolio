@@ -38,3 +38,11 @@ document.querySelectorAll('.section-heading, .timeline-card, .client-card, .cert
 });
 
 document.querySelector('#year').textContent = new Date().getFullYear();
+
+document.querySelector('#contact-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const subject = `TAF Tech - portfolio: ${form.get('subject')}`;
+  const body = `De : ${form.get('email')}\n\n${form.get('message')}`;
+  window.location.href = `mailto:tayyip_yildirimer@hotmail.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+});
