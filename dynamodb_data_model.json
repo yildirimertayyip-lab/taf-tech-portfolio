@@ -1,0 +1,56 @@
+{
+  "tables": [
+    {
+      "table_name": "taf-tech-visitor-tracking-visits",
+      "table_class": "STANDARD",
+      "global_tables": false,
+      "key_schema": {
+        "partition_key": "visit_day",
+        "sort_key": "visit_key"
+      },
+      "entities": [
+        {
+          "entity_name": "Visit",
+          "estimated_item_size_bytes": 256,
+          "estimated_item_count": 1000,
+          "attributes": [
+            {
+              "name": "visit_day",
+              "type": "S"
+            },
+            {
+              "name": "visit_key",
+              "type": "S"
+            },
+            {
+              "name": "source_ip",
+              "type": "S"
+            },
+            {
+              "name": "visited_at",
+              "type": "S"
+            },
+            {
+              "name": "expires_at",
+              "type": "N"
+            }
+          ]
+        }
+      ],
+      "gsis": []
+    }
+  ],
+  "access_patterns": [
+    {
+      "pattern_id": "W1",
+      "description": "Store one visit using API Gateway's source IP",
+      "operation": "PutItem",
+      "table": "taf-tech-visitor-tracking-visits",
+      "peak_rps": 1,
+      "avg_rps": 3.86E-07,
+      "estimated_item_size_bytes": 256,
+      "items_per_request": 1,
+      "retention_days": 30
+    }
+  ]
+}

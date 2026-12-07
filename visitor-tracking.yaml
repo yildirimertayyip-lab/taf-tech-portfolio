@@ -1,0 +1,184 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stores minimal visitor telemetry in DynamoDB with 30-day TTL; writes are throttled at the API boundary.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: HTTP API POST -> Lambda -> one DynamoDB PutItem; no public read path.
+    must:
+      - Store the API Gateway-observed source IP and UTC visit time only.
+      - Expire visit rows after 30 days; point-in-time recovery remains disabled.
+      - Retain the table on stack deletion and keep deletion protection enabled.
+Resources:
+  VisitsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: One row per visit, partitioned by UTC day for simple future review; on-demand capacity suits low traffic.
+        must:
+          - TTL is enabled on expires_at.
+          - No backups or recovery window may retain expired IP records.
+          - Never add a public read endpoint.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+      AttributeDefinitions:
+        - AttributeName: visit_day
+          AttributeType: S
+        - AttributeName: visit_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: visit_day
+          KeyType: HASH
+        - AttributeName: visit_key
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - Key: Application
+          Value: TAF-Tech-Portfolio
+        - Key: DataClassification
+          Value: PersonalData
+
+  VisitorFunctionRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Lambda needs only to insert visitor records and write its own logs.
+        must:
+          - No read, scan, update, or delete access to visit data.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InsertVisitAndWriteLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: InsertVisit
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt VisitsTable.Arn
+              - Sid: WriteFunctionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-visitor:*
+
+  VisitorLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-visitor
+      RetentionInDays: 7
+
+  VisitorFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: VisitorLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Captures sourceIp from API Gateway, writes one row, and excludes IPs from logs.
+        must:
+          - Never trust an IP supplied in the request body or headers.
+          - Never log the full IP or request event.
+          - Reject requests lacking a source IP.
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-visitor
+      Description: Stores one API Gateway-observed visitor IP with a 30-day TTL.
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt VisitorFunctionRole.Arn
+      Timeout: 5
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref VisitsTable
+      Code:
+        ZipFile: |
+          import json
+          import os
+          import uuid
+          from datetime import datetime, timezone, timedelta
+          import boto3
+
+          table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+
+          def handler(event, context):
+              try:
+                  source_ip = event["requestContext"]["http"]["sourceIp"]
+                  if not source_ip:
+                      return {"statusCode": 400, "body": "Missing source IP"}
+                  now = datetime.now(timezone.utc)
+                  table.put_item(Item={
+                      "visit_day": now.strftime("%Y-%m-%d"),
+                      "visit_key": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ") + "#" + str(uuid.uuid4()),
+                      "source_ip": source_ip,
+                      "visited_at": now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                      "expires_at": int((now + timedelta(days=30)).timestamp()),
+                  })
+                  return {"statusCode": 202, "headers": {"content-type": "application/json"}, "body": json.dumps({"stored": True})}
+              except Exception:
+                  print("Visitor record could not be stored")
+                  return {"statusCode": 500, "body": "Unable to store visit"}
+
+  VisitorApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-api
+      ProtocolType: HTTP
+      Description: Receives one portfolio visit event; no read route.
+
+  VisitorIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref VisitorApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !GetAtt VisitorFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  VisitorRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref VisitorApi
+      RouteKey: POST /visits
+      Target: !Sub integrations/${VisitorIntegration}
+
+  VisitorApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref VisitorFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${VisitorApi}/*/POST/visits
+
+  VisitorStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: VisitorRoute
+    Properties:
+      ApiId: !Ref VisitorApi
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 5
+        ThrottlingRateLimit: 1
+
+Outputs:
+  VisitorApiUrl:
+    Description: POST this endpoint to record one visit.
+    Value: !Sub https://${VisitorApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/visits
+  VisitsTableName:
+    Description: DynamoDB table name; use the AWS Console for authorized review.
+    Value: !Ref VisitsTable
