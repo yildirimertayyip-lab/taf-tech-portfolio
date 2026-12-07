@@ -24,10 +24,10 @@ La pile CloudFormation `taf-tech-visitor-tracking` a été créée dans le compt
 - La suppression TTL est asynchrone : 30 jours est la date d’expiration demandée, et non une garantie de suppression à la seconde près.
 - Le site envoie une requête sans corps uniquement en HTTPS; localhost et les aperçus HTTP ne sont pas suivis. Une mention visible est affichée dans le pied de page.
 
-Le fichier `visitor-tracking.yaml` décrit l’infrastructure. Pour la mettre à jour :
+Les styles sont dans `css/`, les scripts dans `js/`, les images et logos dans `assets/`, et l’infrastructure AWS ainsi que son estimation dans `aws/`. Le fichier `aws/visitor-tracking.yaml` décrit l’infrastructure. Pour la mettre à jour depuis la racine du projet :
 
 ```powershell
-& 'C:\Program Files\Amazon\AWSCLIV2\aws.exe' cloudformation deploy --template-file visitor-tracking.yaml --stack-name taf-tech-visitor-tracking --capabilities CAPABILITY_IAM --profile happy-path --region eu-north-1
+& 'C:\Program Files\Amazon\AWSCLIV2\aws.exe' cloudformation deploy --template-file aws/visitor-tracking.yaml --stack-name taf-tech-visitor-tracking --capabilities CAPABILITY_IAM --profile happy-path --region eu-north-1
 ```
 
 L’adresse IP complète associée à l’heure de visite peut être une donnée personnelle. L’usage « personnel » n’est pas à lui seul une exemption générale au RGPD; il faut déterminer et expliquer la base juridique et les informations destinées aux visiteurs avant publication.
